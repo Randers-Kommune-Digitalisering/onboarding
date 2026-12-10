@@ -1,3 +1,5 @@
+import logging
+
 from flask import Flask, redirect, url_for, session, request, jsonify
 from flask_cors import CORS
 from healthcheck import HealthCheck
@@ -8,10 +10,41 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from utils.logging import set_logging_configuration
 from utils.config import DEBUG, PORT, COOKIE_SECRET, KEYCLOAK_URL, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET, DISABLE_KEYCLOAK, DISABLE_KEYCLOAK_ROLES, DISABLE_KEYCLOAK_USER_EMAIL, DISABLE_KEYCLOAK_USER_NAME, MAX_UPLOAD_BYTES
 from api_endpoints import api_endpoints
+from utils.access_control import with_default_roles
 from controllers.user_controller import warm_azure_ad_cache
 from utils.db_connection import create_db_client, add_missing_columns
 
 set_logging_configuration()
+logger = logging.getLogger(__name__)
+
+
+def _client_roles(claims):
+    roles = ((claims.get('resource_access') or {}).get(KEYCLOAK_CLIENT_ID) or {}).get('roles')
+    return [str(r) for r in roles] if isinstance(roles, list) else []
+
+
+def _minimal_userinfo(*claim_sources):
+    # The session is stored in a cookie; the full Keycloak userinfo can exceed the
+    # ~4KB browser limit, causing the cookie to be silently dropped after login.
+    # Client roles are merged from all sources (ID token and userinfo endpoint),
+    # since Keycloak's mapper config decides which of them carries the roles.
+    sources = [c for c in claim_sources if isinstance(c, dict)]
+    if not sources:
+        return {}
+
+    roles = []
+    for claims in sources:
+        roles += [r for r in _client_roles(claims) if r not in roles]
+
+    def first(key):
+        return next((c[key] for c in sources if c.get(key)), None)
+
+    return {
+        'name': first('name'),
+        'email': first('email'),
+        'preferred_username': first('preferred_username'),
+        'roles': roles,
+    }
 
 
 def create_app():
@@ -62,10 +95,7 @@ def create_app():
                     user.setdefault('email', '')
 
                 user['roles'] = roles
-                resource_access = user.get('resource_access') or {}
-                resource_access.setdefault(KEYCLOAK_CLIENT_ID, {})
-                resource_access[KEYCLOAK_CLIENT_ID]['roles'] = roles
-                user['resource_access'] = resource_access
+                user.pop('resource_access', None)
                 session['user'] = user
                 return None
 
@@ -75,16 +105,12 @@ def create_app():
                 'name': configured_name or 'Test Testsen',
                 'email': email,
                 'roles': roles,
-                'resource_access': {
-                    KEYCLOAK_CLIENT_ID: {
-                        'roles': roles,
-                    }
-                },
             }
 
         @app.route('/api/userinfo')
         def user_info():
-            return session.get('user', {}), 200
+            user = session.get('user', {})
+            return {**user, 'roles': with_default_roles(user.get('roles'))}, 200
     else:
         oauth = OAuth(app)
 
@@ -92,6 +118,10 @@ def create_app():
 
         @app.before_request
         def check_authenticated():
+            # Sessions created before roles were stored top-level must log in again.
+            if 'user' in session and 'roles' not in (session.get('user') or {}):
+                session.pop('user', None)
+
             if 'user' in session:
                 return None
 
@@ -125,15 +155,19 @@ def create_app():
         @app.route("/auth")
         def auth():
             token = oauth.keycloak.authorize_access_token()
-            session["user"] = token['userinfo']
+            try:
+                endpoint_userinfo = oauth.keycloak.userinfo(token=token)
+            except Exception:
+                logger.warning('Could not fetch Keycloak userinfo endpoint; using ID token claims only', exc_info=True)
+                endpoint_userinfo = None
+            session["user"] = _minimal_userinfo(token.get('userinfo'), endpoint_userinfo)
             return redirect("/")
 
         @app.route('/api/userinfo')
         def user_info():
             if 'user' in session:
-                user_info = session['user']
-                user_info['roles'] = user_info.get('resource_access', {}).get(KEYCLOAK_CLIENT_ID, {}).get('roles', [])
-                return user_info, 200
+                user = session['user']
+                return {**user, 'roles': with_default_roles(user.get('roles'))}, 200
             else:
                 return jsonify({"error": "Not authenticated"}), 401
 

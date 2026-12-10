@@ -16,6 +16,15 @@ See [Vite Configuration Reference](https://vitejs.dev/config/).
 npm install
 ```
 
+## Default roles
+
+Roles are provided by the backend via `/api/userinfo`. Every authenticated user
+receives the `Medarbejder` role plus any roles listed in the backend environment
+variable `DEFAULT_ROLES` (comma-separated, e.g. `DEFAULT_ROLES=Admin`), in
+addition to their Keycloak client roles. Default roles apply to both frontend
+routing/UI and backend authorization. Never set `DEFAULT_ROLES=Admin` outside
+local development, as it grants every user admin rights.
+
 ### Compile and Hot-Reload for Development
 
 ```sh
