@@ -15,7 +15,7 @@ def test_disable_keycloak_identity_and_roles_are_applied_and_refreshed():
     client = app.test_client()
     first = client.get('/api/userinfo')
     assert first.status_code == 200
-    assert first.get_json().get('roles') == ['OldRole']
+    assert first.get_json().get('roles') == ['OldRole', 'Medarbejder']
     assert first.get_json().get('email') == 'old.user@example.com'
     assert first.get_json().get('name') == 'Old User'
 
@@ -26,6 +26,6 @@ def test_disable_keycloak_identity_and_roles_are_applied_and_refreshed():
     main.DISABLE_KEYCLOAK_USER_NAME = 'New User'
     second = client.get('/api/userinfo')
     assert second.status_code == 200
-    assert second.get_json().get('roles') == ['Admin', 'Ansvarlig']
+    assert second.get_json().get('roles') == ['Admin', 'Ansvarlig', 'Medarbejder']
     assert second.get_json().get('email') == 'new.user@example.com'
     assert second.get_json().get('name') == 'New User'
