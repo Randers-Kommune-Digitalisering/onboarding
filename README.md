@@ -4,7 +4,7 @@
 
 ## Formål
 
-Onboarding hjælper nye medarbejdere med at gennemføre deres onboardingforløb. Ledere og administratorer kan tilrettelægge forløb, tildele opgaver og følge op på dem.
+Onboarding er en webapplikation der understøtter nye medarbejdere i deres onboardingforløb. Ledere og administratorer kan tilrettelægge forløb for medarbejdere, tildele opgaver og følge op på dem.
 
 ## Features
 
