@@ -708,7 +708,7 @@ def update_opgave(opgave_id):
         opgave.relativ_slutdag = data.get('relativ_slutdag', opgave.relativ_slutdag)
         opgave.result = data.get('result', opgave.result)
         opgave.hidden = bool(data.get('hidden', opgave.hidden))
-        opgave.booking = datetime.fromisoformat(data['booking']) if 'booking' in data else opgave.booking,
+        opgave.booking = datetime.fromisoformat(data['booking']) if 'booking' in data else opgave.booking
         opgave.timestamp = datetime.fromisoformat(data['timestamp'].replace('Z', '+00:00')) if 'timestamp' in data else opgave.timestamp
 
         session.commit()
