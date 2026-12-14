@@ -275,6 +275,8 @@
             return
         }
         if (active && !wasActive) {
+            if (!isSubView.value)
+                 fetchCourse()
             await nextTick()
             window.scrollTo(0, savedScroll)
         }
