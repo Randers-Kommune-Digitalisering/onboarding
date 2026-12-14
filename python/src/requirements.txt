@@ -15,4 +15,4 @@ SQLAlchemy
 pandas
 flask-cors
 fpdf
-paramiko==3.4.0
+paramiko==5.0.0
