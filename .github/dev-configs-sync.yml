@@ -18,5 +18,5 @@ mappings:
     repo_path: .github/instructions/python-conventions.instructions.md
   
   # Dependabot config
-  - dev_path: dependabot/dependabot.yml
+  - dev_path: dependabot/dependabot-w-node.yml
     repo_path: .github/dependabot.yml
