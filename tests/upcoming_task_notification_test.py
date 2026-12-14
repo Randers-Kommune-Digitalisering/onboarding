@@ -48,7 +48,13 @@ def _midnight(days_from_today: int) -> datetime:
 
 def _seed(db, tasks: list[dict]) -> list[int]:
     session = db.get_session()
-    forloeb = Forløb(name="Test Person", admin="admin@example.com", usermail=USER_EMAIL, userdq="DQ1")
+    forloeb = Forløb(
+        name="Test Person",
+        admin="admin@example.com",
+        author="admin@example.com",
+        usermail=USER_EMAIL,
+        userdq="DQ1",
+    )
     session.add(forloeb)
     session.flush()
     opgaver = [

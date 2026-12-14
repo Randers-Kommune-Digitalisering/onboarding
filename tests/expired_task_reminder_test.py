@@ -54,7 +54,12 @@ def _seed_expired_task(db, enddate=_ACTIVE) -> int:
         enddate = datetime.now() + timedelta(days=30)
     session = db.get_session()
     forloeb = Forløb(
-        name="Test Person", admin="admin@example.com", usermail=USER_EMAIL, userdq="DQ1", enddate=enddate
+        name="Test Person",
+        admin="admin@example.com",
+        author="admin@example.com",
+        usermail=USER_EMAIL,
+        userdq="DQ1",
+        enddate=enddate,
     )
     session.add(forloeb)
     session.flush()
