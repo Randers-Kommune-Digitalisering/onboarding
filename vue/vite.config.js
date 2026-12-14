@@ -22,6 +22,12 @@ export default defineConfig({
       '/api/': {
         target: 'http://localhost:' + BACKEND_PORT + '/',
         changeOrigin: true
+      },
+      // Keycloak login + callback are served by Flask. Keep the original Host so
+      // the redirect_uri points back to the Vite dev server (same origin as the SPA).
+      '^/(login|auth)(\\?.*)?$': {
+        target: 'http://localhost:' + BACKEND_PORT + '/',
+        changeOrigin: false
       }
     }
   },

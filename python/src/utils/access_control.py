@@ -5,7 +5,7 @@ from typing import Any, Optional
 from flask import request, session as flask_session
 
 from models import Forløb, Opgave
-from utils.config import KEYCLOAK_CLIENT_ID
+from utils.config import DEFAULT_ROLES
 
 
 def _norm_email(value: Optional[str]) -> Optional[str]:
@@ -33,16 +33,17 @@ def get_current_user_email() -> Optional[str]:
     return _norm_email(request.headers.get("usermail"))
 
 
+def with_default_roles(roles: Any) -> list[str]:
+    """Returns the session user's roles plus the configured DEFAULT_ROLES."""
+
+    own = [str(r) for r in roles] if isinstance(roles, list) else []
+    return own + [r for r in DEFAULT_ROLES if r not in own]
+
+
 def _get_current_user_roles() -> list[str]:
     user: Any = flask_session.get("user")
     if isinstance(user, dict):
-        roles = (
-            user.get("resource_access", {})
-            .get(KEYCLOAK_CLIENT_ID, {})
-            .get("roles", [])
-        )
-        if isinstance(roles, list):
-            return [str(r) for r in roles]
+        return with_default_roles(user.get("roles"))
 
     # Dev/test convenience: allow injecting roles via header.
     raw = request.headers.get("roles")

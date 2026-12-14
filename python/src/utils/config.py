@@ -10,6 +10,7 @@ load_dotenv()
 if 'pytest' in sys.modules:
     os.environ['DEBUG'] = 'False'
     os.environ.setdefault('POD_NAME', 'test-pod')
+    os.environ['DEFAULT_ROLES'] = ''
 
 
 DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 't', 'yes', 'y')
@@ -59,6 +60,12 @@ DISABLE_KEYCLOAK = os.getenv('DISABLE_KEYCLOAK', 'False').lower() in ('true', '1
 DISABLE_KEYCLOAK_ROLES = os.getenv('DISABLE_KEYCLOAK_ROLES', 'Admin').strip()
 DISABLE_KEYCLOAK_USER_EMAIL = os.getenv('DISABLE_KEYCLOAK_USER_EMAIL', '').strip()
 DISABLE_KEYCLOAK_USER_NAME = os.getenv('DISABLE_KEYCLOAK_USER_NAME', '').strip()
+
+# Roles every authenticated user receives in addition to their Keycloak roles.
+# Applies to both backend authorization and the frontend (via /api/userinfo).
+DEFAULT_ROLES = list(dict.fromkeys(
+    ['Medarbejder'] + [r.strip() for r in os.getenv('DEFAULT_ROLES', '').split(',') if r.strip()]
+))
 
 # SFTP_HOST = os.environ['SFTP_HOST'].rstrip()
 # SFTP_USER = os.environ['SFTP_USER'].rstrip()

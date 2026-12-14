@@ -28,21 +28,11 @@ function normalizeEmail(email) {
 }
 
 function normalizeUserInfo(rawUserInfo) {
-    let roles = toArray(rawUserInfo?.roles);
-    if (roles.length === 0 && rawUserInfo) {
-        roles = [ROLE_MEDARBEJDER];
-    }
-
+    // Default roles (incl. Medarbejder) are added by the backend, so that the
+    // frontend and backend authorization always agree.
+    const roles = toArray(rawUserInfo?.roles);
     const isAdmin = roles.includes(ROLE_ADMIN);
-    const isPublic = roles.includes(ROLE_PUBLIC);
-
-    // Treat any authenticated, non-admin user as a medarbejder even if Keycloak
-    // doesn't explicitly assign the role.
-    if (rawUserInfo && !isAdmin && !isPublic && !roles.includes(ROLE_MEDARBEJDER)) {
-        roles = [...roles, ROLE_MEDARBEJDER];
-    }
-
-    const isMedarbejder = roles.includes(ROLE_MEDARBEJDER) || (!isAdmin && !isPublic);
+    const isMedarbejder = roles.includes(ROLE_MEDARBEJDER);
 
     return {
         ...(rawUserInfo ?? {}),
