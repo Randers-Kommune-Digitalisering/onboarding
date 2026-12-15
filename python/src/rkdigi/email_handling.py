@@ -1,14 +1,41 @@
+"""Construct and send SMTP email, including optional calendar invitations."""
+
 import os
 import re
 import smtplib
-from html import unescape
-from typing import Sequence
-
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
+from html import unescape
+from typing import Sequence
+from uuid import uuid4
+
+
+@dataclass(frozen=True)
+class MeetingInvitation:
+    """Meeting times for an Outlook-compatible invitation.
+
+    :param start: Timezone-aware start time.
+    :param end: Timezone-aware end time, later than start.
+    """
+
+    start: datetime
+    end: datetime
+
+    def __post_init__(self) -> None:
+        if (
+            self.start.tzinfo is None
+            or self.start.utcoffset() is None
+            or self.end.tzinfo is None
+            or self.end.utcoffset() is None
+        ):
+            raise ValueError("Meeting start and end must be timezone-aware.")
+        if self.end.astimezone(timezone.utc) <= self.start.astimezone(timezone.utc):
+            raise ValueError("Meeting end must be later than start.")
 
 
 class EmailSender:
@@ -157,6 +184,56 @@ class EmailSender:
             return [cc]
         return list(cc)
 
+    def _calendar_invitation(
+        self,
+        meeting: MeetingInvitation,
+        subject: str,
+        organizer: str,
+        attendees: Sequence[str],
+    ) -> str:
+        def date(value: datetime) -> str:
+            return value.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+        def text(value: str) -> str:
+            value = value.replace("\r\n", "\n").replace("\r", "\n")
+            return (
+                value.replace("\\", "\\\\")
+                .replace(",", "\\,")
+                .replace(";", "\\;")
+                .replace("\n", "\\n")
+            )
+
+        for address in [organizer, *attendees]:
+            if any(character in address for character in "\r\n;,"):
+                raise ValueError("Meeting addresses must not contain calendar delimiters.")
+
+        lines = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Onboarding//Meeting Invitation//EN",
+            "METHOD:REQUEST",
+            "BEGIN:VEVENT",
+            f"UID:{uuid4()}",
+            f"DTSTAMP:{date(datetime.now(timezone.utc))}",
+            f"DTSTART:{date(meeting.start)}",
+            f"DTEND:{date(meeting.end)}",
+            f"SUMMARY:{text(subject)}",
+            f"ORGANIZER:mailto:{organizer}",
+            *(f"ATTENDEE;RSVP=TRUE:mailto:{address}" for address in attendees),
+            "END:VEVENT",
+            "END:VCALENDAR",
+        ]
+        folded_lines = []
+        for line in lines:
+            current = ""
+            for character in line:
+                if len((current + character).encode("utf-8")) > 75:
+                    folded_lines.append(current)
+                    current = " "
+                current += character
+            folded_lines.append(current)
+        return "\r\n".join(folded_lines) + "\r\n"
+
     def _build_message(
         self,
         sender: str | tuple[str, str],
@@ -166,6 +243,7 @@ class EmailSender:
         body: str,
         cc: str | tuple[str, str] | Sequence[str | tuple[str, str]] | None,
         attachments: Sequence[str | tuple[str, bytes]] | None,
+        meeting: MeetingInvitation | None = None,
     ) -> tuple[MIMEMultipart, str, Sequence[str]]:
         attachments = attachments or []
         cc_list = self._normalize_cc(cc)
@@ -189,10 +267,21 @@ class EmailSender:
             )
         msg["Subject"] = subject or ""
 
-        if self._is_html(body):
+        if self._is_html(body) or meeting is not None:
             alt = MIMEMultipart("alternative")
             alt.attach(MIMEText(self._html_to_text(body), "plain", "utf-8"))
-            alt.attach(MIMEText(body, "html", "utf-8"))
+            if self._is_html(body):
+                alt.attach(MIMEText(body, "html", "utf-8"))
+            if meeting is not None:
+                from_addr = sender[1] if isinstance(sender, tuple) else sender
+                attendees = [a[1] if isinstance(a, tuple) else a for a in to_headers]
+                calendar = MIMEText(
+                    self._calendar_invitation(meeting, subject, from_addr, attendees),
+                    "calendar",
+                    "utf-8",
+                )
+                calendar.set_param("method", "REQUEST")
+                alt.attach(calendar)
             msg.attach(alt)
         else:
             msg.attach(MIMEText(body or "", "plain", "utf-8"))
@@ -233,6 +322,7 @@ class EmailSender:
         body: str = "",
         cc: str | tuple[str, str] | Sequence[str | tuple[str, str]] | None = None,
         attachments: Sequence[str | tuple[str, bytes]] | None = None,
+        meeting: MeetingInvitation | None = None,
     ) -> None:
         with smtplib.SMTP(host=self._smtp_server, port=self._smtp_port, timeout=60) as server:
             server.ehlo()
@@ -268,6 +358,7 @@ class EmailSender:
                 body=body,
                 cc=cc,
                 attachments=attachments,
+                meeting=meeting,
             )
 
             server.sendmail(from_addr=from_addr, to_addrs=to_addrs, msg=msg.as_string())
@@ -281,6 +372,7 @@ class EmailSender:
         body: str = "",
         cc: str | tuple[str, str] | Sequence[str | tuple[str, str]] | None = None,
         attachments: Sequence[str | tuple[str, bytes]] | None = None,
+        meeting: MeetingInvitation | None = None,
     ) -> None:
         import aiosmtplib
 
@@ -307,6 +399,7 @@ class EmailSender:
             body=body,
             cc=cc,
             attachments=attachments,
+            meeting=meeting,
         )
 
         smtp_kwargs: dict[str, object] = {
@@ -322,4 +415,4 @@ class EmailSender:
             await server.send_message(msg, from_addr=from_addr, to_addrs=to_addrs)
 
 
-__all__ = ["EmailSender"]
+__all__ = ["EmailSender", "MeetingInvitation"]

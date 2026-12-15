@@ -5,6 +5,6 @@ here so we can fix MIME construction bugs deterministically (without patching
 site-packages inside `.venv`).
 """
 
-from .email_handling import EmailSender
+from .email_handling import EmailSender, MeetingInvitation
 
-__all__ = ["EmailSender"]
+__all__ = ["EmailSender", "MeetingInvitation"]

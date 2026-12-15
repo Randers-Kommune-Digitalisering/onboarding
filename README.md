@@ -61,6 +61,10 @@ Backendens indstillinger læses fra miljøvariabler. Ved lokal udvikling kan de 
 
 SMTP-porten kan også læses fra `SMTP_PORT`, og SMTP-serveren fra `SMTP_SERVER`, hvis de tilsvarende `MAIL_SMTP_*`-variabler ikke er sat. `DISABLE_KEYCLOAK` er kun beregnet til lokal udvikling og må ikke aktiveres i et eksponeret miljø.
 
+### Mødeinvitationer via e-mail
+
+Den lokale `rkdigi.EmailSender` kan valgfrit sende en Outlook-kompatibel kalenderinvitation sammen med mailens tekst og eventuelle bilag. Angiv `meeting=MeetingInvitation(start=..., end=...)` ved `send_email` (eller `send_email_async`). Begge tidspunkter skal have tidszone, og slut skal være efter start. Mailens emne bruges som mødetitel, afsenderen som arrangør og alle modtagere (inklusive cc) som deltagere. Tidspunkterne konverteres til UTC i invitationen. Uden `meeting` ændres den almindelige mail ikke.
+
 ## Udvikling
 
 ### Lokal kørsel
