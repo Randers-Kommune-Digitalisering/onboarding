@@ -15,6 +15,8 @@ from utils.config import (
     MAIL_DESC_CANCEL_BOOKING_USER,
     MAIL_DESC_NEW_BOOKING_ANSVARLIG,
     MAIL_DESC_NEW_BOOKING_USER,
+    MAIL_DESC_NEW_TASK_ANSVARLIG,
+    MAIL_DESC_NEW_TASK_USER,
 )
 
 USER_EMAIL = "user@example.com"
@@ -292,3 +294,83 @@ def test_task_card_mail_data_includes_booking_mails(db, app, sent):
         (ANSVARLIG_A, MAIL_DESC_NEW_BOOKING_ANSVARLIG),
         (USER_EMAIL, MAIL_DESC_NEW_BOOKING_USER),
     ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected_recipient"),
+    [
+        ({"ansvarlig": "Bo", "ansvarligEmail": ANSVARLIG_B}, ANSVARLIG_B),
+        ({"ansvarligEmail": ANSVARLIG_B}, ANSVARLIG_B),
+        ({"ansvarlig": "", "ansvarligEmail": ""}, None),
+    ],
+)
+def test_changing_ansvarlig_replaces_only_unsent_task_mail(db, app, changes, expected_recipient):
+    opgave_id = _create(app, _seed_forloeb(db), booking=None)
+    session = db.get_session()
+    opgave = session.query(mail_controller.Opgave).filter_by(OpgaveID=opgave_id).one()
+    opgave.startdato = datetime(2026, 12, 15)
+    opgave.slutdato = datetime(2026, 12, 16)
+    session.add_all([
+        Mail(OpgaveID=opgave_id, recipient=ANSVARLIG_A, subject="Old", body="Old",
+             description=MAIL_DESC_NEW_TASK_ANSVARLIG, created=datetime.now(), isSent=False),
+        Mail(OpgaveID=opgave_id, recipient=ANSVARLIG_A, subject="Delivered", body="Delivered",
+             description=MAIL_DESC_NEW_TASK_ANSVARLIG, created=datetime.now(), isSent=True),
+        Mail(OpgaveID=opgave_id, recipient=USER_EMAIL, subject="User", body="User",
+             description=MAIL_DESC_NEW_TASK_USER, created=datetime.now(), isSent=False),
+    ])
+    session.commit()
+    session.close()
+
+    _update(app, opgave_id, changes)
+
+    session = db.get_session()
+    mails = session.query(Mail).filter_by(OpgaveID=opgave_id).all()
+    task_mails = [mail for mail in mails if mail.description == MAIL_DESC_NEW_TASK_ANSVARLIG]
+    assert sorted((mail.recipient, mail.isSent) for mail in task_mails) == (
+        [(ANSVARLIG_A, True), (expected_recipient, False)]
+        if expected_recipient else [(ANSVARLIG_A, True)]
+    )
+    assert len([mail for mail in mails if mail.description == MAIL_DESC_NEW_TASK_USER]) == 1
+    session.close()
+
+
+def test_unchanged_ansvarlig_preserves_unsent_task_mail(db, app):
+    opgave_id = _create(app, _seed_forloeb(db), booking=None)
+    session = db.get_session()
+    session.add(Mail(
+        OpgaveID=opgave_id, recipient=ANSVARLIG_A, subject="Old", body="Old",
+        description=MAIL_DESC_NEW_TASK_ANSVARLIG, created=datetime.now(), isSent=False,
+    ))
+    session.commit()
+    original_id = session.query(Mail).filter_by(OpgaveID=opgave_id).first().MailID
+    session.close()
+
+    _update(app, opgave_id, {"title": "New title"})
+
+    session = db.get_session()
+    assert [mail.MailID for mail in session.query(Mail).filter_by(OpgaveID=opgave_id)] == [original_id]
+    session.close()
+
+
+def test_reassignment_without_dates_removes_only_this_tasks_unsent_mails(db, app):
+    forloeb_id = _seed_forloeb(db)
+    opgave_id = _create(app, forloeb_id, booking=None)
+    other_id = _create(app, forloeb_id, booking=None)
+    session = db.get_session()
+    session.add_all([
+        Mail(OpgaveID=opgave_id, recipient=ANSVARLIG_A, subject="Old", body="Old",
+             description=MAIL_DESC_NEW_TASK_ANSVARLIG, created=datetime.now(), isSent=False),
+        Mail(OpgaveID=opgave_id, recipient=ANSVARLIG_A, subject="Duplicate", body="Duplicate",
+             description=MAIL_DESC_NEW_TASK_ANSVARLIG, created=datetime.now(), isSent=False),
+        Mail(OpgaveID=other_id, recipient=ANSVARLIG_A, subject="Other", body="Other",
+             description=MAIL_DESC_NEW_TASK_ANSVARLIG, created=datetime.now(), isSent=False),
+    ])
+    session.commit()
+    session.close()
+
+    _update(app, opgave_id, {"ansvarlig": "Bo", "ansvarligEmail": ANSVARLIG_B})
+
+    session = db.get_session()
+    assert session.query(Mail).filter_by(OpgaveID=opgave_id).count() == 0
+    assert session.query(Mail).filter_by(OpgaveID=other_id).count() == 1
+    session.close()

@@ -1,6 +1,6 @@
 from flask import request, jsonify
 from datetime import datetime
-from models import Opgave, Forløb, Forløbsskabelon, Opgaveskabelon, Ressource, RessourceFile, OpgaveGruppe
+from models import Opgave, Forløb, Forløbsskabelon, Opgaveskabelon, Ressource, RessourceFile, OpgaveGruppe, Mail
 from utils.db_connection import get_db_client
 from utils.config import (
     MAIL_DESC_NEW_TASK_USER,
@@ -728,7 +728,11 @@ def update_opgave(opgave_id):
         previous_opgavegruppe = opgave.opgavegruppe
         previous_booking = opgave.booking
         previous_ansvarlig_email = opgave.ansvarligEmail
-        is_new_ansvarlig = opgave.ansvarlig != data.get('ansvarlig', opgave.ansvarlig)
+        is_new_ansvarlig = (
+            opgave.ansvarlig != data.get('ansvarlig', opgave.ansvarlig)
+            or (opgave.ansvarligEmail or "").strip().lower()
+            != (data.get('ansvarligEmail', opgave.ansvarligEmail) or "").strip().lower()
+        )
 
         opgave.title = data.get('title', opgave.title)
         opgave.beskrivelse = data.get('beskrivelse', opgave.beskrivelse)
@@ -754,6 +758,14 @@ def update_opgave(opgave_id):
         opgave.hidden = bool(data.get('hidden', opgave.hidden))
         opgave.booking = _parse_booking(data['booking']) if 'booking' in data else opgave.booking
         opgave.timestamp = datetime.fromisoformat(data['timestamp'].replace('Z', '+00:00')) if 'timestamp' in data else opgave.timestamp
+
+        if is_new_ansvarlig:
+            for mail in session.query(Mail).filter(
+                Mail.OpgaveID == opgave_id,
+                Mail.description == MAIL_DESC_NEW_TASK_ANSVARLIG,
+                Mail.isSent.is_(False),
+            ).all():
+                session.delete(mail)
 
         session.commit()
 
