@@ -2,13 +2,22 @@ from flask import request, jsonify
 from datetime import datetime
 from models import Opgave, Forløb, Forløbsskabelon, Opgaveskabelon, Ressource, RessourceFile, OpgaveGruppe
 from utils.db_connection import get_db_client
-from utils.config import MAIL_DESC_NEW_TASK_USER, MAIL_DESC_NEW_TASK_ANSVARLIG
+from utils.config import (
+    MAIL_DESC_NEW_TASK_USER,
+    MAIL_DESC_NEW_TASK_ANSVARLIG,
+    MAIL_DESC_NEW_BOOKING_USER,
+    MAIL_DESC_NEW_BOOKING_ANSVARLIG,
+    MAIL_DESC_CANCEL_BOOKING_USER,
+    MAIL_DESC_CANCEL_BOOKING_ANSVARLIG,
+)
 from utils.access_control import get_current_user_email, is_current_user_admin, user_can_access_forloeb
 from utils.ressource_serialization import serialize_ressource as _serialize_ressource
 from controllers.mail_controller import (
     plan_mail,
     create_mail_ansvarlig,
-    create_mail_new_task_user
+    create_mail_new_task_user,
+    queue_booking_cancellations_for_deleted_opgave,
+    sync_booking_mails,
 )
 import logging
 from sqlalchemy.orm import selectinload
@@ -31,8 +40,31 @@ def _is_hidden_visible_to_user(opgave, user_email: str | None) -> bool:
     return ansvarlig_email.strip().lower() == user_email.strip().lower()
 
 
+def _parse_booking(value: str | None) -> datetime | None:
+    """Parse an ISO booking timestamp; empty or null clears the booking."""
+    return datetime.fromisoformat(value) if value else None
+
+
 def _mail_sort_value(mail):
     return getattr(mail, 'sent', None) or getattr(mail, 'created', None) or datetime.min
+
+
+_BOOKING_MAIL_GROUPS = (
+    (MAIL_DESC_NEW_BOOKING_ANSVARLIG, MAIL_DESC_CANCEL_BOOKING_ANSVARLIG),
+    (MAIL_DESC_NEW_BOOKING_USER, MAIL_DESC_CANCEL_BOOKING_USER),
+)
+
+
+def _serialize_mail(mail) -> dict:
+    return {
+        'id': mail.MailID,
+        'recipient': mail.recipient,
+        'subject': mail.subject,
+        'description': mail.description,
+        'booking': mail.booking.isoformat() if getattr(mail, 'booking', None) else None,
+        'sent': mail.sent.isoformat() if mail.sent else None,
+        'created': mail.created.isoformat() if mail.created else None,
+    }
 
 
 def _get_last_sent_mails(mails):
@@ -62,14 +94,18 @@ def _get_last_sent_mails(mails):
     for mail in [last_ansvarlig_mail, last_user_mail]:
         if mail is None:
             continue
-        result.append({
-            'id': mail.MailID,
-            'recipient': mail.recipient,
-            'subject': mail.subject,
-            'description': mail.description,
-            'sent': mail.sent.isoformat() if mail.sent else None,
-            'created': mail.created.isoformat() if mail.created else None,
-        })
+        result.append(_serialize_mail(mail))
+
+    # Latest booking invitation/cancellation per role and recipient (e.g. both old and new ansvarlig).
+    for descriptions in _BOOKING_MAIL_GROUPS:
+        latest_by_recipient = {}
+        for mail in sent_mails:
+            if getattr(mail, 'description', None) not in descriptions:
+                continue
+            key = (mail.recipient or '').strip().lower()
+            if key not in latest_by_recipient or _mail_sort_value(mail) >= _mail_sort_value(latest_by_recipient[key]):
+                latest_by_recipient[key] = mail
+        result.extend(_serialize_mail(mail) for mail in latest_by_recipient.values())
 
     return result
 
@@ -94,7 +130,7 @@ def create_opgave():
             relativ_slutdag=data['relativ_slutdag'] if 'relativ_slutdag' in data else None,
             result=data['result'],
             hidden=bool(data.get('hidden', False)),
-            booking=datetime.fromisoformat(data['booking']) if 'booking' in data else None,
+            booking=_parse_booking(data.get('booking')),
             timestamp=datetime.fromisoformat(data['timestamp'].replace('Z', '+00:00'))
         )
 
@@ -162,6 +198,11 @@ def create_opgave():
                     )
                     if not planned_user_mail:
                         logger.error("Failed to plan email to user")
+
+        # Queue booking invitations (one per recipient, not aggregated)
+        if new_opgave.booking and new_opgave.ForløbID is not None:
+            if not sync_booking_mails(new_opgave.OpgaveID, previous_booking=None, previous_ansvarlig_email=new_opgave.ansvarligEmail):
+                logger.error("Failed to queue booking invitations")
 
         return jsonify({"message": "Opgave created successfully", "OpgaveID": new_opgave.OpgaveID}), 201
     except Exception as e:
@@ -545,7 +586,8 @@ def get_opgave_by_forloeb_id_admin(forlob_id):
                         'id': mail.MailID,
                         'recipient': mail.recipient,
                         'subject': mail.subject,
-                        'description': mail.description
+                        'description': mail.description,
+                        'booking': mail.booking.isoformat() if mail.booking else None,
                     } for mail in mails if not mail.isSent
                 ],
                 'sent_emails': _get_last_sent_mails(mails)
@@ -684,6 +726,8 @@ def update_opgave(opgave_id):
             return jsonify({"error": "Opgave not found"}), 404
 
         previous_opgavegruppe = opgave.opgavegruppe
+        previous_booking = opgave.booking
+        previous_ansvarlig_email = opgave.ansvarligEmail
         is_new_ansvarlig = opgave.ansvarlig != data.get('ansvarlig', opgave.ansvarlig)
 
         opgave.title = data.get('title', opgave.title)
@@ -708,7 +752,7 @@ def update_opgave(opgave_id):
         opgave.relativ_slutdag = data.get('relativ_slutdag', opgave.relativ_slutdag)
         opgave.result = data.get('result', opgave.result)
         opgave.hidden = bool(data.get('hidden', opgave.hidden))
-        opgave.booking = datetime.fromisoformat(data['booking']) if 'booking' in data else opgave.booking
+        opgave.booking = _parse_booking(data['booking']) if 'booking' in data else opgave.booking
         opgave.timestamp = datetime.fromisoformat(data['timestamp'].replace('Z', '+00:00')) if 'timestamp' in data else opgave.timestamp
 
         session.commit()
@@ -727,6 +771,14 @@ def update_opgave(opgave_id):
             if not planned_mail:
                 logger.error("Failed to plan email")
 
+        # Queue, update or cancel booking invitations when booking or ansvarlig changed
+        if opgave.ForløbID is not None and (
+            opgave.booking != previous_booking
+            or (opgave.ansvarligEmail or "").strip().lower() != (previous_ansvarlig_email or "").strip().lower()
+        ):
+            if not sync_booking_mails(opgave.OpgaveID, previous_booking=previous_booking, previous_ansvarlig_email=previous_ansvarlig_email):
+                logger.error("Failed to queue booking invitations")
+
         return jsonify({"message": "Opgave updated successfully"}), 200
     except Exception as e:
         session.rollback()
@@ -744,6 +796,8 @@ def delete_opgave(opgave_id):
 
         gruppe = session.query(OpgaveGruppe).filter_by(OpgaveGruppeID=opgave.OpgaveGruppeID).first()
 
+        # Same transaction: the task is only deleted if delivered invitations get a queued cancellation.
+        queue_booking_cancellations_for_deleted_opgave(session, opgave)
         session.delete(opgave)
         session.commit()
 

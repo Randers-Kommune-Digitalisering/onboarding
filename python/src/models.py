@@ -131,6 +131,11 @@ class Mail(Base):
     isSent = Column(Boolean, default=False)
     sent = Column(DateTime, nullable=True)
     description = Column(String, nullable=True)
+    # Booking time the invitation/cancellation refers to (booking mails only).
+    booking = Column(DateTime, nullable=True)
+    # Calendar identity for booking cancellations of deleted tasks (OpgaveID is then NULL).
+    calendar_uid = Column(String, nullable=True)
+    calendar_sequence = Column(Integer, nullable=True)
     OpgaveID = Column(Integer, ForeignKey('Opgave.OpgaveID', ondelete='CASCADE'), nullable=True)
     opgave = relationship('Opgave', back_populates='mails')
     ForløbID = Column(Integer, ForeignKey('Forløb.ForløbID', ondelete='CASCADE'), nullable=True)

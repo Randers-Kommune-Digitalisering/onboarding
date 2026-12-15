@@ -20,6 +20,9 @@ Filer og andre ressourcer kan knyttes til opgaver og skabeloner, så medarbejder
 #### - :email: Velkomstmails og opgavebeskeder
 Ledere og administratorer kan sende en tilpasset velkomstmail med et link til medarbejderens forløb. Når nye opgaver tildeles, kan systemet sende samlede beskeder til medarbejderen og den opgaveansvarlige.
 
+#### - :calendar: Mødeindkaldelser ved booking
+Når en opgave oprettes med en booking, eller bookingen ændres, sendes en Outlook-kompatibel mødeindkaldelse (30 minutter, dansk tid) til medarbejderen og den opgaveansvarlige. Medarbejderen får kun en indkaldelse, hvis forløbet er startet. Indkaldelser samles ikke: hver booking og hver modtager får sin egen mail. Den sendes med den daglige mailudsendelse (`POST /api/cron/send-planned-mails`). Hvis bookingen ændres eller fjernes, før mailen er sendt, opdateres eller slettes den ventende mail. Hvis den allerede er sendt, opdateres eller aflyses den eksisterende kalenderaftale. Slettes opgaven, sendes en aflysning for indkaldelser, der allerede er sendt. Skifter opgaven ansvarlig, får den nye ansvarlige en indkaldelse, og den tidligere ansvarlige får en aflysning. Planlagte og sendte indkaldelser vises på opgavekortet sammen med de øvrige notifikationer.
+
 #### - :bell: Påmindelser
 Systemet kan sende den opgaveansvarlige en samlet besked om opgaver, der starter næste dag, og sende påmindelser om overskredne opgaver til medarbejderen og den opgaveansvarlige. Påmindelser om overskredne opgaver gentages tidligst efter tre dage.
 
@@ -122,7 +125,7 @@ flake8 --ignore=E501,W293,W503,W504,E711,E712 python/src tests --show-source
 - `/api/forloeb`, `/api/opgave`, `/api/forlobsskabelon`, `/api/opgaveskabelon` og `/api/ressource` – administration af forløb, opgaver, skabeloner og ressourcer.
 - `GET /api/mitforloeb` – medarbejderens eget forløb.
 - `/api/external/*` – adgang til delte forløb og tilhørende indhold.
-- `POST /api/cron/send-planned-mails` – afsendelse af planlagte beskeder om nye opgaver.
+- `POST /api/cron/send-planned-mails` – afsendelse af planlagte beskeder om nye opgaver samt mødeindkaldelser/aflysninger for bookinger.
 - `POST /api/cron/notify-upcoming-tasks` – besked om opgaver, der starter næste dag; tiltænkt daglig kørsel.
 - `POST /api/cron/notify-expired-tasks` – påmindelser om overskredne opgaver.
 

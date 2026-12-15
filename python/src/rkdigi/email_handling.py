@@ -21,10 +21,19 @@ class MeetingInvitation:
 
     :param start: Timezone-aware start time.
     :param end: Timezone-aware end time, later than start.
+    :param uid: Stable calendar UID. Reuse it to update or cancel an earlier invitation.
+        A random UID is generated when omitted.
+    :param sequence: Revision number; increase it for each update of the same UID.
+    :param is_cancelled: Send a cancellation (METHOD:CANCEL) instead of a request.
+    :param summary: Calendar title. Defaults to the email subject.
     """
 
     start: datetime
     end: datetime
+    uid: str | None = None
+    sequence: int = 0
+    is_cancelled: bool = False
+    summary: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -36,6 +45,15 @@ class MeetingInvitation:
             raise ValueError("Meeting start and end must be timezone-aware.")
         if self.end.astimezone(timezone.utc) <= self.start.astimezone(timezone.utc):
             raise ValueError("Meeting end must be later than start.")
+        if self.uid is not None and (not self.uid or any(c in self.uid for c in "\r\n")):
+            raise ValueError("Meeting UID must be a non-empty single line.")
+        if self.sequence < 0:
+            raise ValueError("Meeting sequence must not be negative.")
+
+    @property
+    def method(self) -> str:
+        """iTIP method for the invitation: CANCEL or REQUEST."""
+        return "CANCEL" if self.is_cancelled else "REQUEST"
 
 
 class EmailSender:
@@ -211,13 +229,15 @@ class EmailSender:
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
             "PRODID:-//Onboarding//Meeting Invitation//EN",
-            "METHOD:REQUEST",
+            f"METHOD:{meeting.method}",
             "BEGIN:VEVENT",
-            f"UID:{uuid4()}",
+            f"UID:{meeting.uid or uuid4()}",
+            f"SEQUENCE:{meeting.sequence}",
             f"DTSTAMP:{date(datetime.now(timezone.utc))}",
             f"DTSTART:{date(meeting.start)}",
             f"DTEND:{date(meeting.end)}",
-            f"SUMMARY:{text(subject)}",
+            f"SUMMARY:{text(meeting.summary or subject)}",
+            f"STATUS:{'CANCELLED' if meeting.is_cancelled else 'CONFIRMED'}",
             f"ORGANIZER:mailto:{organizer}",
             *(f"ATTENDEE;RSVP=TRUE:mailto:{address}" for address in attendees),
             "END:VEVENT",
@@ -280,7 +300,7 @@ class EmailSender:
                     "calendar",
                     "utf-8",
                 )
-                calendar.set_param("method", "REQUEST")
+                calendar.set_param("method", meeting.method)
                 alt.attach(calendar)
             msg.attach(alt)
         else:

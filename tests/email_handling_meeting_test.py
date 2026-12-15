@@ -121,3 +121,32 @@ def test_calendar_folds_long_unicode_summary():
     )
     assert all(len(line.encode("utf-8")) <= 75 for line in ics.split("\r\n"))
     assert "SUMMARY:" + "Møde " * 30 in ics.replace("\r\n ", "")
+
+
+def test_cancellation_reuses_uid_and_sequence():
+    meeting = MeetingInvitation(
+        start=datetime(2026, 12, 15, 13, tzinfo=timezone.utc),
+        end=datetime(2026, 12, 15, 14, tzinfo=timezone.utc),
+        uid="task-1@example.org",
+        sequence=2,
+        is_cancelled=True,
+        summary="Calendar title",
+    )
+    with patch.object(EmailSender, "_can_connect", return_value=True):
+        sender = EmailSender(sender_email="organizer@example.org")
+    message, _, _ = sender._build_message(
+        sender="organizer@example.org",
+        reply_to="",
+        recipients=["guest@example.org"],
+        subject="Mail subject",
+        body="Cancelled",
+        cc=None,
+        attachments=None,
+        meeting=meeting,
+    )
+    calendar = message.get_payload()[0].get_payload()[-1]
+    assert calendar.get_param("method") == "CANCEL"
+    ics = calendar.get_payload(decode=True).decode("utf-8")
+    assert "METHOD:CANCEL\r\n" in ics
+    assert "UID:task-1@example.org\r\nSEQUENCE:2\r\n" in ics
+    assert "SUMMARY:Calendar title\r\nSTATUS:CANCELLED\r\n" in ics

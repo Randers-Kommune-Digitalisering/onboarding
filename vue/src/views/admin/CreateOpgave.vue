@@ -56,7 +56,7 @@
         slutdato: { text: "Deadline", tooltip: "<span>Vælg deadline for opgaven.</span><span>Deadline angiver den dag, opgaven senest skal være afsluttet.</span><span>Deadline kan tidligst sættes til dagen efter startdato for opgaven.</span>" },
         relativ_startdag: { text: "Relativ startdag", tooltip: "<span>Angiv relativ startdag for opgaven.</span><span>Relativ startdag bruges til at beregne startdatoen baseret på forløbets startdato.</span>" },
         relativ_slutdag: { text: "Relativ slutdag", tooltip: "<span>Angiv relativ slutdag for opgaven.</span><span>Relativ slutdag bruges til at beregne opgavens slutdato baseret på startdatoen, som tildeles når skabelonen omsættes til en opgave.</span>" },
-        booking: { text: "Bookingtidspunkt", tooltip: "<span>Angiv bookingtidspunkt for opgaven.</span><span>Bookingtidspunkt bruges til at indikere hvornår den ansvarlige medarbejder skal hjælpe med opgaven, eller hvornår der er afsat tid til opgaven.</span><span><b>OBS</b>: Der oprettes ikke automatisk en aftale i kalenderen.</span>" }
+        booking: { text: "Bookingtidspunkt", tooltip: "<span>Angiv bookingtidspunkt for opgaven.</span><span>Bookingtidspunkt bruges til at indikere hvornår den ansvarlige medarbejder skal hjælpe med opgaven, eller hvornår der er afsat tid til opgaven.</span><span>Der sendes automatisk en mødeindkaldelse (30 min.) til medarbejderen og den ansvarlige med den daglige mailudsendelse. Ændres eller fjernes bookingen, opdateres eller aflyses aftalen.</span>" }
     })
 
 
@@ -366,7 +366,8 @@
             else
                 delete formData.relativ_startdag, delete formData.relativ_slutdag
                 if(formData.booking == "")
-                    delete formData.booking
+                    // Send null when editing so a removed booking is cleared (and its invitation cancelled)
+                    isEditing ? formData.booking = null : delete formData.booking
 
             if(inputFields.value.hidden === true)
                 formData.note = null

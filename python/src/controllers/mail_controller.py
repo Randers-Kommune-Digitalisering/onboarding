@@ -1,8 +1,10 @@
 from flask import jsonify, Response
 import base64
+import html
 import logging
 from datetime import datetime, timedelta
-from rkdigi import EmailSender
+from zoneinfo import ZoneInfo
+from rkdigi import EmailSender, MeetingInvitation
 from typing import List, Dict, Any
 
 from utils.config import (
@@ -14,6 +16,10 @@ from utils.config import (
     MAIL_DESC_NEW_TASK_ANSVARLIG,
     MAIL_DESC_EXPIRED_TASK_USER,
     MAIL_DESC_EXPIRED_TASK_ANSVARLIG,
+    MAIL_DESC_NEW_BOOKING_USER,
+    MAIL_DESC_NEW_BOOKING_ANSVARLIG,
+    MAIL_DESC_CANCEL_BOOKING_USER,
+    MAIL_DESC_CANCEL_BOOKING_ANSVARLIG,
     ONBOARDING_BASE_URL,
 )
 from utils.client_url import get_client_base_url
@@ -29,6 +35,18 @@ logger = logging.getLogger(__name__)
 
 SUBJECT_ANSVARLIG_NEW_TASK = "Ny opgave tildelt i onboardingforløb"
 EXPIRED_TASK_REMINDER_INTERVAL = timedelta(days=3)
+
+# Booking is stored as naive local time (datetime-local input in the frontend).
+BOOKING_TIMEZONE = ZoneInfo("Europe/Copenhagen")
+BOOKING_DURATION = timedelta(minutes=30)
+BOOKING_ROLE_USER = "user"
+BOOKING_ROLE_ANSVARLIG = "ansvarlig"
+# role -> (request description, cancellation description)
+BOOKING_DESCS: Dict[str, tuple[str, str]] = {
+    BOOKING_ROLE_USER: (MAIL_DESC_NEW_BOOKING_USER, MAIL_DESC_CANCEL_BOOKING_USER),
+    BOOKING_ROLE_ANSVARLIG: (MAIL_DESC_NEW_BOOKING_ANSVARLIG, MAIL_DESC_CANCEL_BOOKING_ANSVARLIG),
+}
+ALL_BOOKING_DESCS = [desc for descs in BOOKING_DESCS.values() for desc in descs]
 
 
 # Helpers
@@ -339,7 +357,7 @@ def send_all_mails() -> tuple[Response, int]:
     return jsonify({"message": "Planned emails sent successfully", "count": total_count, "sent": sent_count}), 200
 
 
-def send_mail(recipient_email: str | list[str], subject: str, message: str, attachments: list[dict] | None = None, reply_to: str | None = None) -> bool:
+def send_mail(recipient_email: str | list[str], subject: str, message: str, attachments: list[dict] | None = None, reply_to: str | None = None, meeting: MeetingInvitation | None = None) -> bool:
     """
     Sends an email via SMTP using rk-digi and the configured SMTP sender.
 
@@ -350,6 +368,7 @@ def send_mail(recipient_email: str | list[str], subject: str, message: str, atta
         attachments (list[dict] | None): Optional list of attachments, each with at least
             "filename" and "file_data" (base64-encoded string). Defaults to None.
         reply_to (str | None): Optional reply-to email address to set on the message.
+        meeting (MeetingInvitation | None): Optional calendar invitation/cancellation to include.
     """
     try:
         if not MAIL_SMTP_SERVER or not MAIL_SMTP_SENDER or not MAIL_SMTP_PASSWORD:
@@ -368,6 +387,7 @@ def send_mail(recipient_email: str | list[str], subject: str, message: str, atta
             subject=subject,
             body=message,
             attachments=_attachments_for_rkdigi(attachments),
+            meeting=meeting,
         )
         return True
     except Exception as e:
@@ -446,9 +466,14 @@ def send_planned_new_tasks_notifications() -> tuple[Response, int]:
 
     Legacy support:
     - If description is NULL but subject matches SUBJECT_ANSVARLIG_NEW_TASK, it is treated as NEW_TASK_ANSVARLIG.
+
+    Booking mails (NEW_BOOKING_* / CANCEL_BOOKING_*) are sent individually with a calendar invitation.
     """
     session = db_client.get_session()
     try:
+        booking_sent, booking_failed = _send_planned_booking_mails(session)
+        session.commit()
+
         planned = (
             session.query(Mail)
             .options(selectinload(Mail.opgave).selectinload(Opgave.forløb))
@@ -464,7 +489,11 @@ def send_planned_new_tasks_notifications() -> tuple[Response, int]:
         )
 
         if not planned:
-            return jsonify({"message": "No planned new-task emails to process"}), 200
+            return jsonify({
+                "message": "No planned new-task emails to process",
+                "booking_sent": booking_sent,
+                "booking_failed": booking_failed,
+            }), 200
 
         planned_user: List[Mail] = []
         planned_ansvarlig: List[Mail] = []
@@ -540,6 +569,8 @@ def send_planned_new_tasks_notifications() -> tuple[Response, int]:
                     "ansvarlig_count": len(ansvarlig_to_mails),
                     "marked_sent_user": marked_sent_user,
                     "marked_sent_ansvarlig": marked_sent_ansvarlig,
+                    "booking_sent": booking_sent,
+                    "booking_failed": booking_failed,
                 }
             ),
             200,
@@ -606,6 +637,296 @@ def create_mail_new_task_user(forloeb: Forløb, opgave: Opgave) -> tuple[str, st
     )
     body = compose_mail_content(template, context)
     return subject, body
+
+
+# Booking invitations (one mail per booking and recipient, never aggregated)
+
+def _format_booking(dt: datetime | None) -> str:
+    if not dt:
+        return ""
+    try:
+        return dt.strftime("%d/%m-%Y kl. %H:%M")
+    except Exception:
+        return str(dt)
+
+
+def _render_booking_block(opgave: Opgave, booking: datetime, url: str, link_text: str, medarbejder: str | None = None) -> str:
+    return "".join(
+        [
+            f"<div>- <strong>{html.escape(opgave.title or '')}</strong></div>\n",
+            f"<div>Medarbejder: {html.escape(medarbejder)}</div>" if medarbejder else "",
+            f"<div>Booking: {_format_booking(booking)}</div>",
+            f"<div style=\"margin-top: 12px;\">{_button_link_html(url, link_text)}</div>\n",
+        ]
+    )
+
+
+def create_mail_booking(opgave: Opgave, role: str, booking: datetime, is_cancelled: bool = False) -> tuple[str, str]:
+    """Compose subject and HTML body for a booking invitation or cancellation.
+
+    :param opgave: Task with a loaded `forløb`.
+    :param role: BOOKING_ROLE_USER or BOOKING_ROLE_ANSVARLIG.
+    :param booking: Booking time the mail refers to.
+    :param is_cancelled: Compose a cancellation instead of an invitation.
+    :return: Tuple of (subject, body).
+    """
+    forloeb = opgave.forløb
+    title = opgave.title or ""
+    if role == BOOKING_ROLE_USER:
+        first_name, _last_name = _split_name(getattr(forloeb, "name", ""))
+        greeting = html.escape(first_name)
+        url = _forloeb_overview_url(forloeb, opgave_id=opgave.OpgaveID, is_forloeb_user=True)
+        block = _render_booking_block(opgave, booking, url, "Se opgaven i dit onboarding-forløb")
+        intro = (
+            "Bookingen til en opgave i dit onboarding-forløb er aflyst."
+            if is_cancelled else
+            "Der er booket tid til en opgave i dit onboarding-forløb."
+        )
+    else:
+        greeting = html.escape(getattr(opgave, "ansvarlig", "") or "kollega")
+        url = _forloeb_overview_url(forloeb, opgave_id=opgave.OpgaveID, force_internal=True)
+        block = _render_booking_block(
+            opgave, booking, url, "Se opgaven i onboarding-forløbet", medarbejder=getattr(forloeb, "name", None),
+        )
+        intro = (
+            "Bookingen til en opgave, du er ansvarlig for, er aflyst."
+            if is_cancelled else
+            "Der er booket tid til en opgave, du er ansvarlig for."
+        )
+
+    calendar_note = (
+        "Aftalen fjernes fra din kalender, når du åbner aflysningen."
+        if is_cancelled else
+        "Mødeindkaldelsen kan tilføjes til din kalender direkte fra denne mail."
+    )
+    subject = f"{'Aflyst' if is_cancelled else 'Booking'}: {title}"
+    template = (
+        "Kære {navn},\n\n"
+        "{intro}\n"
+        "{calendar_note}\n\n"
+        "{task}\n"
+        "Med venlig hilsen,\n"
+        "Randers Kommune"
+    )
+    body = compose_mail_content(template, {"navn": greeting, "intro": intro, "calendar_note": calendar_note, "task": block})
+    return subject, body
+
+
+def _booking_uid(opgave_id: int) -> str:
+    # Stable per task so later updates/cancellations replace the same calendar entry.
+    return f"onboarding-opgave-{opgave_id}@randers.dk"
+
+
+def _booking_mails_query(session, opgave_id: int, recipient: str, role: str):
+    return session.query(Mail).filter(
+        Mail.OpgaveID == opgave_id,
+        func.lower(Mail.recipient) == _normalize_email(recipient),
+        Mail.description.in_(BOOKING_DESCS[role]),
+    )
+
+
+def _upsert_booking_mail(session, opgave: Opgave, role: str, recipient: str, booking: datetime, is_cancelled: bool) -> None:
+    request_desc, cancel_desc = BOOKING_DESCS[role]
+    subject, body = create_mail_booking(opgave, role, booking, is_cancelled=is_cancelled)
+    unsent = _booking_mails_query(session, opgave.OpgaveID, recipient, role).filter(Mail.isSent.is_(False)).all()
+    mail = unsent[0] if unsent else Mail(OpgaveID=opgave.OpgaveID, ForløbID=opgave.ForløbID, isSent=False)
+    for duplicate in unsent[1:]:
+        session.delete(duplicate)
+    mail.recipient = recipient
+    mail.subject = subject
+    mail.body = body
+    mail.booking = booking
+    mail.description = cancel_desc if is_cancelled else request_desc
+    mail.created = datetime.now()
+    session.add(mail)
+
+
+def _cancel_or_drop_booking_mail(session, opgave: Opgave, role: str, recipient: str) -> None:
+    """Remove a queued invitation; queue a cancellation if an invitation was already delivered."""
+    request_desc, _cancel_desc = BOOKING_DESCS[role]
+    last_sent = (
+        _booking_mails_query(session, opgave.OpgaveID, recipient, role)
+        .filter(Mail.isSent.is_(True))
+        .order_by(Mail.sent.desc(), Mail.MailID.desc())
+        .first()
+    )
+    if last_sent is not None and last_sent.description == request_desc and last_sent.booking is not None:
+        _upsert_booking_mail(session, opgave, role, recipient, last_sent.booking, is_cancelled=True)
+        return
+    for mail in _booking_mails_query(session, opgave.OpgaveID, recipient, role).filter(Mail.isSent.is_(False)).all():
+        session.delete(mail)
+
+
+def _booking_role(description: str | None) -> str:
+    return BOOKING_ROLE_USER if description in BOOKING_DESCS[BOOKING_ROLE_USER] else BOOKING_ROLE_ANSVARLIG
+
+
+def queue_booking_cancellations_for_deleted_opgave(session, opgave: Opgave) -> int:
+    """Queue cancellations for delivered booking invitations of a task about to be deleted.
+
+    Mails linked to the task are removed by cascade, so cancellations are queued detached
+    (OpgaveID NULL) and carry their own calendar UID and sequence. The caller commits.
+
+    :param session: Session that also deletes the task.
+    :param opgave: The task to be deleted.
+    :return: Number of queued cancellations.
+    """
+    forloeb = getattr(opgave, "forløb", None)
+    if forloeb is None:
+        return 0
+
+    sent_mails = (
+        session.query(Mail)
+        .filter(
+            Mail.OpgaveID == opgave.OpgaveID,
+            Mail.description.in_(ALL_BOOKING_DESCS),
+            Mail.isSent.is_(True),
+        )
+        .order_by(Mail.sent, Mail.MailID)
+        .all()
+    )
+    latest: Dict[tuple[str, str], Mail] = {}
+    sent_counts: Dict[tuple[str, str], int] = {}
+    for mail in sent_mails:
+        key = (_booking_role(mail.description), _normalize_email(mail.recipient))
+        latest[key] = mail
+        sent_counts[key] = sent_counts.get(key, 0) + 1
+
+    queued = 0
+    for key, last_sent in latest.items():
+        role = key[0]
+        request_desc, cancel_desc = BOOKING_DESCS[role]
+        # Nothing to cancel if the latest delivered mail already was a cancellation.
+        if last_sent.description != request_desc or last_sent.booking is None:
+            continue
+        subject, body = create_mail_booking(opgave, role, last_sent.booking, is_cancelled=True)
+        session.add(Mail(
+            OpgaveID=None,
+            ForløbID=opgave.ForløbID,
+            recipient=last_sent.recipient,
+            subject=subject,
+            body=body,
+            booking=last_sent.booking,
+            description=cancel_desc,
+            created=datetime.now(),
+            isSent=False,
+            calendar_uid=_booking_uid(opgave.OpgaveID),
+            calendar_sequence=sent_counts[key],
+        ))
+        queued += 1
+    return queued
+
+
+def _apply_booking(session, opgave: Opgave, role: str, recipient: str) -> None:
+    if opgave.booking:
+        _upsert_booking_mail(session, opgave, role, recipient, opgave.booking, is_cancelled=False)
+    else:
+        _cancel_or_drop_booking_mail(session, opgave, role, recipient)
+
+
+def sync_booking_mails(opgave_id: int, previous_booking: datetime | None, previous_ansvarlig_email: str | None) -> bool:
+    """Queue, update or cancel booking invitations after an opgave was created or edited.
+
+    Keeps at most one unsent booking mail per opgave, recipient and role.
+
+    :param opgave_id: The created/edited task.
+    :param previous_booking: Booking before the change (None for new tasks).
+    :param previous_ansvarlig_email: Ansvarlig email before the change (the current one for new tasks).
+    :return: True on success, False if queueing failed.
+    """
+    session = db_client.get_session()
+    try:
+        opgave = (
+            session.query(Opgave)
+            .options(selectinload(Opgave.forløb))
+            .filter(Opgave.OpgaveID == opgave_id)
+            .first()
+        )
+        forloeb = getattr(opgave, "forløb", None) if opgave else None
+        if opgave is None or forloeb is None:
+            return True
+
+        is_booking_changed = opgave.booking != previous_booking
+        new_ansvarlig = _normalize_email(opgave.ansvarligEmail)
+        old_ansvarlig = _normalize_email(previous_ansvarlig_email)
+        is_ansvarlig_changed = new_ansvarlig != old_ansvarlig
+
+        if is_booking_changed and getattr(forloeb, "usermail", None):
+            is_started = getattr(forloeb, "isPreparation", True) is False
+            if is_started or not opgave.booking:
+                _apply_booking(session, opgave, BOOKING_ROLE_USER, forloeb.usermail)
+
+        if is_ansvarlig_changed and old_ansvarlig:
+            _cancel_or_drop_booking_mail(session, opgave, BOOKING_ROLE_ANSVARLIG, old_ansvarlig)
+        if new_ansvarlig and (is_booking_changed or is_ansvarlig_changed):
+            _apply_booking(session, opgave, BOOKING_ROLE_ANSVARLIG, opgave.ansvarligEmail.strip())
+
+        session.commit()
+        return True
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Error queueing booking mails for opgave {opgave_id}: {e}")
+        return False
+    finally:
+        session.close()
+
+
+def _send_planned_booking_mails(session) -> tuple[int, int]:
+    """Send each unsent booking mail individually with a calendar invitation/cancellation.
+
+    :return: Tuple of (sent count, failed count).
+    """
+    planned = (
+        session.query(Mail)
+        .options(
+            selectinload(Mail.opgave).selectinload(Opgave.forløb),
+            selectinload(Mail.forløb),
+        )
+        .filter(
+            Mail.isSent.is_(False),
+            or_(Mail.OpgaveID.is_not(None), Mail.calendar_uid.is_not(None)),
+            Mail.description.in_(ALL_BOOKING_DESCS),
+        )
+        .order_by(Mail.created, Mail.MailID)
+        .all()
+    )
+
+    sent_count = 0
+    failed_count = 0
+    for mail in planned:
+        opgave = mail.opgave
+        is_detached = opgave is None
+        if mail.booking is None or (is_detached and (not mail.calendar_uid or mail.calendar_sequence is None)):
+            failed_count += 1
+            continue
+
+        role = _booking_role(mail.description)
+        is_cancelled = mail.description == BOOKING_DESCS[role][1]
+        if is_detached:
+            uid, sequence = mail.calendar_uid, mail.calendar_sequence
+        else:
+            uid = _booking_uid(opgave.OpgaveID)
+            sequence = _booking_mails_query(session, opgave.OpgaveID, mail.recipient, role).filter(Mail.isSent.is_(True)).count()
+        start = mail.booking if mail.booking.tzinfo else mail.booking.replace(tzinfo=BOOKING_TIMEZONE)
+        meeting = MeetingInvitation(
+            start=start,
+            end=start + BOOKING_DURATION,
+            uid=uid,
+            sequence=sequence,
+            is_cancelled=is_cancelled,
+            summary=(opgave.title if opgave else None) or None,
+        )
+        forloeb = opgave.forløb if opgave else mail.forløb
+        reply_to = getattr(forloeb, "admin", None) if role == BOOKING_ROLE_USER and forloeb else None
+
+        if send_mail(mail.recipient, mail.subject, mail.body, reply_to=reply_to, meeting=meeting):
+            mail.isSent = True
+            mail.sent = datetime.now()
+            session.flush()
+            sent_count += 1
+        else:
+            failed_count += 1
+    return sent_count, failed_count
 
 
 def create_mail_external_access(forloeb: Forløb, link: str, expires_at) -> tuple[str, str]:

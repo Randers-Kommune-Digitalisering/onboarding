@@ -4,7 +4,15 @@
 
     import { updateOpgave, deleteOpgave } from '@/services/opgaveService.js'
     import { deleteOpgaveskabelon } from '@/services/opgaveskabelonService.js'
-    import { deleteMail, NEW_TASK_ANSVARLIG, NEW_TASK_USER } from '@/services/mailService.js'
+    import {
+        deleteMail,
+        NEW_TASK_ANSVARLIG,
+        NEW_TASK_USER,
+        NEW_BOOKING_ANSVARLIG,
+        NEW_BOOKING_USER,
+        CANCEL_BOOKING_ANSVARLIG,
+        CANCEL_BOOKING_USER,
+    } from '@/services/mailService.js'
     import { downloadRessourceFile } from '@/services/ressourceService.js'
     import { formatDays, getTaskTiming, isTaskOverdue } from '@/utils/taskSections.js'
 
@@ -103,11 +111,19 @@
     }
 
     const mailReceiver = (description) => {
-        if (description === NEW_TASK_ANSVARLIG)
+        if ([NEW_TASK_ANSVARLIG, NEW_BOOKING_ANSVARLIG, CANCEL_BOOKING_ANSVARLIG].includes(description))
             return 'ansvarlig'
-        if (description === NEW_TASK_USER)
+        if ([NEW_TASK_USER, NEW_BOOKING_USER, CANCEL_BOOKING_USER].includes(description))
             return 'ny medarbejder'
         return 'modtager'
+    }
+
+    const mailKind = (description) => {
+        if ([NEW_BOOKING_ANSVARLIG, NEW_BOOKING_USER].includes(description))
+            return 'Mødeindkaldelse'
+        if ([CANCEL_BOOKING_ANSVARLIG, CANCEL_BOOKING_USER].includes(description))
+            return 'Aflysning af møde'
+        return 'Notifikation'
     }
 
     // Only plain web links are rendered as anchors; anything else (e.g. javascript:) is shown as text
@@ -329,11 +345,11 @@
                 <ul v-if="task.sent_emails?.length || pendingMails.length" class="task-mails">
                     <li v-for="mail in task.sent_emails" :key="`sent-${mail.id}`">
                         <i class="fas fa-check-circle mail-sent" aria-hidden="true"></i>
-                        <span>Notifikation sendt til {{ mailReceiver(mail.description) }} · {{ mail.recipient }}<template v-if="formatBooking(mail.sent)"> · {{ formatBooking(mail.sent) }}</template></span>
+                        <span>{{ mailKind(mail.description) }} sendt til {{ mailReceiver(mail.description) }} · {{ mail.recipient }}<template v-if="mail.booking && formatBooking(mail.booking)"> · møde {{ formatBooking(mail.booking) }}</template><template v-if="formatBooking(mail.sent)"> · {{ formatBooking(mail.sent) }}</template></span>
                     </li>
                     <li v-for="mail in pendingMails" :key="mail.id">
-                        <i class="far fa-clock" aria-hidden="true"></i>
-                        <span>Notifikation planlagt til {{ mailReceiver(mail.description) }} · {{ mail.recipient }}</span>
+                        <i :class="mail.booking ? 'far fa-calendar-alt' : 'far fa-clock'" aria-hidden="true"></i>
+                        <span>{{ mailKind(mail.description) }} planlagt til {{ mailReceiver(mail.description) }} · {{ mail.recipient }}<template v-if="mail.booking && formatBooking(mail.booking)"> · møde {{ formatBooking(mail.booking) }}</template></span>
                         <button v-if="isAdmin" type="button" class="mail-delete" title="Slet planlagt mail" aria-label="Slet planlagt mail" @click="deletePendingMail(mail.id)">
                             <i class="fas fa-times" aria-hidden="true"></i>
                         </button>
